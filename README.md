@@ -9,6 +9,8 @@ phone has no Java. The workflow here makes that part on GitHub's runner and publ
 `horizon-derived.zip`, one release per port commit (`derived-<first 12 hex of the commit>`). The
 APK built from that commit downloads it on its first run.
 
+Android 0.4.9 uses the same Minecraft 26.3 JARs and base exporters as OneShot 1064. It reuses the data pack from derived-ca93b0b765d3. Its own release contains datafix-tables.json, the ID mappings needed to open worlds saved before 1.13. The workflow reproduces this file from the pinned server JAR and verifies its SHA-256.
+
 How a pack is made (`.github/workflows/derived.yml`):
 1. `tools/fetch_game.py` downloads the version pinned by the port's `research-lock.json` from
    Mojang's servers, every file checked by SHA-1.

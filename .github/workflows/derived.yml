@@ -55,6 +55,15 @@ jobs:
           tag="derived-${sha:0:12}"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ "$sha" == 9a517d2e53e46744a510f1791373489e79f69f47 ]]; then
+            echo "table=1" >> "$GITHUB_OUTPUT"
+            asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+              -q '.assets[] | select(.name == "datafix-tables.json") | .digest' 2>/dev/null || true)
+            if [[ "$FORCE" != true && "$asset" == sha256:de62f89535e377d17ff1e8cdab0c31f0a974dfcf35dc0a9770a0ae24a14ee9b6 ]]; then
+              echo "skip=1" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 && [[ "$FORCE" != "true" ]]; then
             echo "skip=1" >> "$GITHUB_OUTPUT"
             echo "$tag exists: nothing to do" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -76,15 +85,40 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - name: Build and verify the 0.4.9 world migration table
+        if: steps.which.outputs.skip != '1' && steps.which.outputs.table == '1'
+        run: |
+          python3 -I data/tools/fetch_game.py src/research-lock.json "$RUNNER_TEMP/minecraft" \
+            --datafix-table "$RUNNER_TEMP/out/datafix-tables.json"
+      - name: Publish the migration table
+        if: steps.which.outputs.skip != '1' && steps.which.outputs.table == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.which.outputs.tag }}
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/out/datafix-tables.json"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" \
+              -q '.assets[] | select(.name == "datafix-tables.json") | .digest')
+            sha=$(sha256sum "$file" | cut -d' ' -f1)
+            if [[ "$asset" != "sha256:$sha" ]]; then
+              gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "$file" --clobber
+            fi
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Android 0.4.9 world migration table" \
+              --notes "Legacy world ID mappings for Minecraft 26.3. The APK uses the common data pack derived-ca93b0b765d3." "$file"
+          fi
       - name: Rust
-        if: steps.which.outputs.skip != '1'
+        if: steps.which.outputs.skip != '1' && steps.which.outputs.table != '1'
         run: |
           set -euo pipefail
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustc --version
       - uses: actions/cache@v4
-        if: steps.which.outputs.skip != '1'
+        if: steps.which.outputs.skip != '1' && steps.which.outputs.table != '1'
         with:
           path: |
             ~/.cargo/registry
@@ -93,10 +127,10 @@ jobs:
           key: prepare-${{ hashFiles('src/Cargo.lock') }}
           restore-keys: prepare-
       - name: Minecraft from Mojang
-        if: steps.which.outputs.skip != '1'
+        if: steps.which.outputs.skip != '1' && steps.which.outputs.table != '1'
         run: python3 -I data/tools/fetch_game.py src/research-lock.json "$RUNNER_TEMP/minecraft"
       - name: horizon-prepare
-        if: steps.which.outputs.skip != '1'
+        if: steps.which.outputs.skip != '1' && steps.which.outputs.table != '1'
         run: |
           set -euo pipefail
           cd src
@@ -107,7 +141,7 @@ jobs:
           fi
           tail -n 15 "$RUNNER_TEMP/prepare.log"
       - name: The pack
-        if: steps.which.outputs.skip != '1'
+        if: steps.which.outputs.skip != '1' && steps.which.outputs.table != '1'
         run: |
           set -euo pipefail
           version=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["minecraft"]["version"])' src/research-lock.json)
@@ -128,7 +162,7 @@ jobs:
           sha256sum horizon-derived.zip | tee horizon-derived.zip.sha256
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Publish
-        if: steps.which.outputs.skip != '1'
+        if: steps.which.outputs.skip != '1' && steps.which.outputs.table != '1'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.which.outputs.tag }}

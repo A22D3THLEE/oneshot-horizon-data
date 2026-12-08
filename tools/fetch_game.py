@@ -3,8 +3,12 @@
 the official launcher's game folder (versions/, libraries/, assets/) plus server.jar, for
 horizon-prepare --minecraft-dir. Every file is checked by SHA-1: the version JSON against the lock's
 manifest_sha1, the jars against client_sha1/server_sha1, the rest against the version JSON.
-Usage: fetch_game.py LOCK_JSON OUT_DIR"""
+Usage: fetch_game.py LOCK_JSON OUT_DIR [--datafix-table OUTPUT_JSON]"""
 import concurrent.futures
+from pathlib import Path
+import subprocess
+import tempfile
+import zipfile
 import hashlib
 import json
 import os
@@ -53,6 +57,31 @@ def safe(rel):
     return rel
 
 
+def export_legacy_table(source, server, output):
+    """Run the pinned port's save-ID exporter with the verified 26.3 server bundle."""
+    exporter = source / "mods/horizon/src/test/java/dev/horizonlab/parity/VanillaDataFixTablesExporter.java"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as work, zipfile.ZipFile(server) as archive:
+        jars = []
+        for group in ("versions", "libraries"):
+            listing = archive.read("META-INF/" + group + ".list").decode().splitlines()
+            for row in listing:
+                digest, _, rel = row.split("\t")
+                data = archive.read("META-INF/" + group + "/" + safe(rel))
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError(f"server bundle checksum mismatch for {rel}")
+                jar = Path(work) / f"{len(jars)}.jar"
+                jar.write_bytes(data)
+                jars.append(str(jar))
+        result = Path(work) / "datafix-tables.json"
+        subprocess.run(["java", "-Xmx1g", "-cp", os.pathsep.join(jars), str(exporter),
+                        str(result)], cwd=work, check=True)
+        data = result.read_bytes()
+        if hashlib.sha256(data).hexdigest() != "de62f89535e377d17ff1e8cdab0c31f0a974dfcf35dc0a9770a0ae24a14ee9b6":
+            raise ValueError("unexpected legacy world ID table")
+        output.write_bytes(data)
+
+
 def main():
     lock_path, out = sys.argv[1], sys.argv[2]
     lock = json.load(open(lock_path, encoding="utf-8"))["minecraft"]
@@ -67,6 +96,12 @@ def main():
     client, server = manifest["downloads"]["client"], manifest["downloads"]["server"]
     if client["sha1"] != lock["client_sha1"] or server["sha1"] != lock["server_sha1"]:
         raise SystemExit("the version JSON's jars are not the pinned ones")
+
+    if sys.argv[3:4] == ["--datafix-table"]:
+        jar = os.path.join(out, "server.jar")
+        fetch(server["url"], jar, lock["server_sha1"])
+        export_legacy_table(Path(lock_path).resolve().parent, jar, Path(sys.argv[4]).resolve())
+        return
 
     jobs = [(client["url"], os.path.join(vdir, version + ".jar"), client["sha1"]),
             (server["url"], os.path.join(out, "server.jar"), server["sha1"])]
